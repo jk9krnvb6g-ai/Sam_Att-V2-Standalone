@@ -18,6 +18,7 @@ on:
     branches:
       - 'main'
       - 'refactor/**'
+      - 'hotfix/**'
     paths:
       - 'database/**'
       - 'backend/src/database/**'
@@ -73,56 +74,137 @@ jobs:
             throw "SQLITE_DATABASE_SAFETY_FAILED: exit $LASTEXITCODE"
           }
 
+      - name: Cache Official MariaDB 10.11.10 Windows x64 Distribution
+        id: cache-mariadb-10-11-10
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\mariadb_10_11_10_dist
+          key: ${{ runner.os }}-mariadb-10.11.10-winx64-v1
+
       - name: Provision Isolated Ephemeral MariaDB Server (127.0.0.1:3307)
         shell: powershell
         env:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
         run: |
           $ErrorActionPreference = "Stop"
+          . .\scripts\BootstrapRuntime.ps1
+          $expectedMdbVersion = "10.11.10"
+          $mdbZipName = "mariadb-10.11.10-winx64.zip"
+          $mdbZipUrl = "https://archive.mariadb.org/mariadb-10.11.10/winx64-packages/mariadb-10.11.10-winx64.zip"
+          $mdbSumsUrl = "https://archive.mariadb.org/mariadb-10.11.10/winx64-packages/sha256sums.txt"
+
+          $mdbDistRoot = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_10_11_10_dist"
           $mdbBase = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP "mariadb_ci_3307"
           $mdbData = Join-Path $mdbBase "data"
           New-Item -ItemType Directory -Path $mdbBase -Force | Out-Null
 
-          $mdbBinDir = $null
-          foreach ($cand in @("mariadbd.exe", "mysqld.exe")) {
-            $cmd = Get-Command $cand -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($null -ne $cmd) { $mdbBinDir = Split-Path -Parent $cmd.Source; break }
+          function Find-SamAttPinnedMariaDbLayout {
+            param([Parameter(Mandatory = $true)][string]$RootDir, [Parameter(Mandatory = $true)][string]$ExpectedVer)
+            if (-not (Test-Path -LiteralPath $RootDir -PathType Container)) { return $null }
+            $srv = Get-ChildItem -Path $RootDir -Filter "mariadbd.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $srv) { return $null }
+            $binDir = $srv.DirectoryName
+            $baseDir = Split-Path -Parent $binDir
+            foreach ($reqExe in @("mariadbd.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe")) {
+              if (-not (Test-Path -LiteralPath (Join-Path $binDir $reqExe) -PathType Leaf)) { return $null }
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $baseDir "share") -PathType Container)) { return $null }
+            $verRes = Invoke-SamAttNativeCommand -Executable $srv.FullName -Arguments @("--version") -WorkingDirectory $binDir -AllowNonZeroExit
+            $verText = ([string]$verRes.StdOut + " " + [string]$verRes.StdErr).Trim()
+            if ($verRes.ExitCode -ne 0) { return $null }
+            if (($verText -notmatch '(?i)MariaDB') -or ($verText -notmatch [regex]::Escape($ExpectedVer)) -or ($verText -match '(?i)\bMySQL\b')) {
+              return $null
+            }
+            return [PSCustomObject]@{ BinDir = $binDir; BaseDir = $baseDir; VersionOut = $verText }
           }
-          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
-            if (Get-Command choco -ErrorAction SilentlyContinue) {
-              & choco install mariadb --yes --no-progress --params="'/NoService'" | Out-Null
-              foreach ($pat in @("C:\Program Files\MariaDB*", "C:\ProgramData\chocolatey\lib\mariadb*")) {
-                foreach ($dir in @(Get-Item $pat -ErrorAction SilentlyContinue)) {
-                  $exe = Get-ChildItem -Path $dir.FullName -Filter "mariadbd.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-                  if ($null -eq $exe) { $exe = Get-ChildItem -Path $dir.FullName -Filter "mysqld.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
-                  if ($null -ne $exe) { $mdbBinDir = $exe.DirectoryName; break }
+
+          $layout = Find-SamAttPinnedMariaDbLayout -RootDir $mdbDistRoot -ExpectedVer $expectedMdbVersion
+          if ($null -eq $layout) {
+            if (Test-Path -LiteralPath $mdbDistRoot) { Remove-Item -LiteralPath $mdbDistRoot -Recurse -Force -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory -Path $mdbDistRoot -Force | Out-Null
+            $dlDir = Join-Path $env:SAM_ATT_GHA_RUNNER_TEMP ("mariadb_dl_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+            New-Item -ItemType Directory -Path $dlDir -Force | Out-Null
+            $sumsPath = Join-Path $dlDir "sha256sums.txt"
+            $zipPath = Join-Path $dlDir $mdbZipName
+
+            try {
+              [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+              $downloadOk = $false
+              $lastDlErr = ""
+              for ($attempt = 1; $attempt -le 3; $attempt++) {
+                try {
+                  Invoke-WebRequest -Uri $mdbSumsUrl -OutFile $sumsPath -UseBasicParsing -TimeoutSec 60
+                  Invoke-WebRequest -Uri $mdbZipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
+                  $downloadOk = $true
+                  break
+                } catch {
+                  $lastDlErr = $_.Exception.Message
+                  Start-Sleep -Seconds (3 * $attempt)
                 }
-                if (-not [string]::IsNullOrWhiteSpace($mdbBinDir)) { break }
               }
+              if (-not $downloadOk) {
+                throw "MARIADB_PROVISIONING_FAILED: Failed downloading official MariaDB $expectedMdbVersion archive from '$mdbZipUrl': $lastDlErr"
+              }
+
+              $sumsText = [System.IO.File]::ReadAllText($sumsPath, [System.Text.Encoding]::UTF8)
+              $expectedSha = $null
+              foreach ($sLine in ($sumsText -split "`r?`n")) {
+                if ($sLine -match '^\s*([a-fA-F0-9]{64})\s+\*?(\S+)\s*$') {
+                  if ($Matches[2] -eq $mdbZipName) {
+                    $expectedSha = $Matches[1].ToLowerInvariant()
+                    break
+                  }
+                }
+              }
+              if ([string]::IsNullOrWhiteSpace($expectedSha)) {
+                throw "MARIADB_PROVISIONING_FAILED: Could not locate SHA-256 entry for '$mdbZipName' in sha256sums.txt."
+              }
+              $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualSha -ne $expectedSha) {
+                throw "MARIADB_ARCHIVE_SHA256_MISMATCH: Expected '$expectedSha' for '$mdbZipName', got '$actualSha'."
+              }
+
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $mdbDistRoot)
+            } finally {
+              if (Test-Path -LiteralPath $dlDir) { Remove-Item -LiteralPath $dlDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+
+            $layout = Find-SamAttPinnedMariaDbLayout -RootDir $mdbDistRoot -ExpectedVer $expectedMdbVersion
+            if ($null -eq $layout) {
+              throw "MARIADB_PROVISIONING_FAILED: Extracted MariaDB $expectedMdbVersion package under '$mdbDistRoot' failed layout or version verification."
             }
           }
-          if ([string]::IsNullOrWhiteSpace($mdbBinDir)) {
-            throw "MARIADB_PROVISIONING_FAILED: Could not locate or install MariaDB binaries on isolated CI runner."
+
+          $mdbBinDir = $layout.BinDir
+          $mdbBaseDir = $layout.BaseDir
+          $serverExe = Join-Path $mdbBinDir "mariadbd.exe"
+          $clientExe = Join-Path $mdbBinDir "mariadb.exe"
+          $installDbExe = Join-Path $mdbBinDir "mariadb-install-db.exe"
+          $adminExe = Join-Path $mdbBinDir "mariadb-admin.exe"
+
+          foreach ($reqExePath in @($serverExe, $clientExe, $installDbExe, $adminExe)) {
+            if (-not (Test-Path -LiteralPath $reqExePath -PathType Leaf)) {
+              throw "MARIADB_PROVISIONING_FAILED: Required MariaDB executable missing: '$reqExePath'."
+            }
           }
 
-          $installDbExe = Join-Path $mdbBinDir "mariadb-install-db.exe"
-          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf)) { $installDbExe = Join-Path $mdbBinDir "mysql_install_db.exe" }
-          $serverExe = Join-Path $mdbBinDir "mariadbd.exe"
-          if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { $serverExe = Join-Path $mdbBinDir "mysqld.exe" }
-          $clientExe = Join-Path $mdbBinDir "mariadb.exe"
-          if (-not (Test-Path -LiteralPath $clientExe -PathType Leaf)) { $clientExe = Join-Path $mdbBinDir "mysql.exe" }
-          if (-not (Test-Path -LiteralPath $installDbExe -PathType Leaf) -or -not (Test-Path -LiteralPath $serverExe -PathType Leaf) -or -not (Test-Path -LiteralPath $clientExe -PathType Leaf)) {
-            throw "MARIADB_PROVISIONING_FAILED: Required MariaDB executables missing under '$mdbBinDir'."
+          $clientVerRes = Invoke-SamAttNativeCommand -Executable $clientExe -Arguments @("--version") -WorkingDirectory $mdbBinDir -AllowNonZeroExit
+          $clientVerOut = ([string]$clientVerRes.StdOut + " " + [string]$clientVerRes.StdErr).Trim()
+          if ($clientVerRes.ExitCode -ne 0 -or ($clientVerOut -notmatch '(?i)MariaDB') -or ($clientVerOut -match '(?i)\bMySQL\b')) {
+            throw "MARIADB_BINARY_VERSION_MISMATCH: Expected MariaDB client, got '$clientVerOut'."
           }
+          Write-Host ("Verified MariaDB Server Binary: {0}" -f $layout.VersionOut)
+          Write-Host ("Verified MariaDB Client Binary: {0}" -f $clientVerOut)
 
           if (Test-Path -LiteralPath $mdbData) { Remove-Item -LiteralPath $mdbData -Recurse -Force -ErrorAction SilentlyContinue }
-          & $installDbExe ("--datadir=" + $mdbData) "--default-user"
-          if ($LASTEXITCODE -ne 0) { throw "MARIADB_INIT_DATA_FAILED: exit $LASTEXITCODE" }
+          [void](Invoke-SamAttNativeCommand -Executable $installDbExe -Arguments @(("--datadir=" + $mdbData), "--default-user") -WorkingDirectory $mdbBaseDir -FailureCode "MARIADB_INIT_DATA_FAILED")
 
           $pidFile = Join-Path $mdbBase "mariadb_3307.pid"
           $logFile = Join-Path $mdbBase "mariadb_3307.err"
           $proc = Start-Process -FilePath $serverExe -ArgumentList @(
             "--no-defaults",
+            ("--basedir=" + $mdbBaseDir),
             ("--datadir=" + $mdbData),
             "--port=3307",
             "--bind-address=127.0.0.1",
@@ -133,14 +215,30 @@ jobs:
           ) -PassThru -WindowStyle Hidden
 
           $ready = $false
+          $liveVersion = ""
           for ($i = 0; $i -lt 120; $i++) {
+            if ($proc.HasExited) {
+              $errTail = if (Test-Path -LiteralPath $logFile -PathType Leaf) { [System.IO.File]::ReadAllText($logFile, [System.Text.Encoding]::UTF8) } else { "(no error log)" }
+              throw ("MARIADB_PROVISIONING_FAILED: mariadbd.exe exited prematurely with code {0}. Log: {1}" -f $proc.ExitCode, $errTail)
+            }
             Start-Sleep -Milliseconds 250
-            & $clientExe --host=127.0.0.1 --port=3307 --user=root -e "SELECT 1;" 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+            $probeRes = Invoke-SamAttNativeCommand -Executable $clientExe -Arguments @("--host=127.0.0.1", "--port=3307", "--user=root", "--batch", "--skip-column-names", "-e", "SELECT VERSION();") -WorkingDirectory $mdbBinDir -AllowNonZeroExit
+            $probeOut = ([string]$probeRes.StdOut).Trim()
+            if ($probeRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($probeOut)) {
+              $liveVersion = $probeOut
+              $ready = $true
+              break
+            }
           }
           if (-not $ready) {
-            throw "MARIADB_PROVISIONING_TIMEOUT: Isolated MariaDB instance on 127.0.0.1:3307 did not become ready."
+            $errTail = if (Test-Path -LiteralPath $logFile -PathType Leaf) { [System.IO.File]::ReadAllText($logFile, [System.Text.Encoding]::UTF8) } else { "(no error log)" }
+            throw ("MARIADB_PROVISIONING_TIMEOUT: Isolated MariaDB instance on 127.0.0.1:3307 did not become ready. Log: {0}" -f $errTail)
           }
+
+          if (($liveVersion -notmatch '(?i)MariaDB') -or ($liveVersion -notmatch [regex]::Escape($expectedMdbVersion)) -or ($liveVersion -match '(?i)\bMySQL\b')) {
+            throw ("MARIADB_WRONG_SERVER_VERSION: Connected server reported '{0}', expected MariaDB '{1}'." -f $liveVersion, $expectedMdbVersion)
+          }
+          Write-Host ("Verified Live MariaDB Server SELECT VERSION(): {0}" -f $liveVersion)
 
           $ciUser = "sam_att_ci"
           $ciPass = ("CiMdb_" + [Guid]::NewGuid().ToString("N")).Substring(0, 24)
@@ -152,13 +250,12 @@ jobs:
             "FLUSH PRIVILEGES"
           ) -join "; "
           $grantSql = $grantSql + ";"
-          & $clientExe --host=127.0.0.1 --port=3307 --user=root -e $grantSql
-          if ($LASTEXITCODE -ne 0) {
-            throw "MARIADB_USER_PROVISIONING_FAILED: exit $LASTEXITCODE"
-          }
+          [void](Invoke-SamAttNativeCommand -Executable $clientExe -Arguments @("--host=127.0.0.1", "--port=3307", "--user=root", "-e", $grantSql) -WorkingDirectory $mdbBinDir -FailureCode "MARIADB_USER_PROVISIONING_FAILED")
 
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $mdbBinDir
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_PID=" + $proc.Id)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_BIN_DIR=" + $mdbBinDir)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_EXPECTED_VERSION=" + $expectedMdbVersion)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ("SAM_ATT_MARIADB_TEST_URL=mysql://" + $ciUser + ":" + $ciPass + "@127.0.0.1:3307/samchuk_attendance_v2")
 
       - name: Execute Isolated MariaDB 007->008 Migration Verification (MDB-01)
@@ -207,6 +304,12 @@ jobs:
           SAM_ATT_GHA_RUNNER_TEMP: ${{ runner.temp }}
         run: |
           $ErrorActionPreference = "Continue"
+          if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_BIN_DIR)) {
+            $adminExe = Join-Path $env:SAM_ATT_MARIADB_BIN_DIR "mariadb-admin.exe"
+            if (Test-Path -LiteralPath $adminExe -PathType Leaf) {
+              & $adminExe --host=127.0.0.1 --port=3307 --user=root shutdown 2>$null | Out-Null
+            }
+          }
           if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_PID)) {
             $pidNum = 0
             if ([int]::TryParse($env:SAM_ATT_MARIADB_PID, [ref]$pidNum) -and $pidNum -gt 0) {
@@ -217,6 +320,7 @@ jobs:
           if (Test-Path -LiteralPath $mdbBase) {
             Remove-Item -LiteralPath $mdbBase -Recurse -Force -ErrorAction SilentlyContinue
           }
+          $global:LASTEXITCODE = 0
 
       - name: Upload MariaDB Acceptance Results
         if: always()

@@ -411,12 +411,36 @@ try {
 
                     $nodeExe = (Get-Command node -ErrorAction Stop).Source
                     $tsxUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $resolvedWorkspace "node_modules\tsx\dist\loader.mjs")
+                    $envTsUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $resolvedWorkspace "backend\src\config\env.ts")
+                    $adapterTsUri = ConvertTo-SamAttNodeFileUri -Path (Join-Path $resolvedWorkspace "backend\src\database\adapter.ts")
                     $mdbTmp = Join-Path $RunnerTempDir ("ci_v2_mariadb_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
                     $mdbMig007Dir = Join-Path $mdbTmp "migrations_007"
                     New-Item -ItemType Directory -Path $mdbTmp, $mdbMig007Dir -Force | Out-Null
 
-                    $mdbClient = Get-Command mariadb -ErrorAction SilentlyContinue
-                    if ($null -eq $mdbClient) { $mdbClient = Get-Command mysql -ErrorAction SilentlyContinue }
+                    $expectedMdbVer = if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_EXPECTED_VERSION)) { $env:SAM_ATT_MARIADB_EXPECTED_VERSION.Trim() } else { "10.11.10" }
+                    $mdbClientExe = $null
+                    if (-not [string]::IsNullOrWhiteSpace($env:SAM_ATT_MARIADB_BIN_DIR)) {
+                        foreach ($reqBin in @("mariadbd.exe", "mariadb.exe", "mariadb-install-db.exe", "mariadb-admin.exe")) {
+                            $reqBinPath = Join-Path $env:SAM_ATT_MARIADB_BIN_DIR $reqBin
+                            if (-not (Test-Path -LiteralPath $reqBinPath -PathType Leaf)) {
+                                throw "MARIADB_EXECUTABLE_MISSING: Required MariaDB binary '$reqBin' missing under SAM_ATT_MARIADB_BIN_DIR '$($env:SAM_ATT_MARIADB_BIN_DIR)'."
+                            }
+                        }
+                        $mdbClientExe = Join-Path $env:SAM_ATT_MARIADB_BIN_DIR "mariadb.exe"
+                    } else {
+                        $mdbCmd = Get-Command mariadb -ErrorAction SilentlyContinue | Select-Object -First 1
+                        if ($null -ne $mdbCmd -and -not [string]::IsNullOrWhiteSpace($mdbCmd.Source)) {
+                            $mdbClientExe = $mdbCmd.Source
+                        }
+                    }
+                    if ([string]::IsNullOrWhiteSpace($mdbClientExe) -or -not (Test-Path -LiteralPath $mdbClientExe -PathType Leaf)) {
+                        throw "MARIADB_CLIENT_EXECUTABLE_MISSING: mariadb CLI executable is required (MySQL mysql.exe MUST NOT be used)."
+                    }
+                    $clientVerRes = Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--version") -WorkingDirectory $mdbTmp -AllowNonZeroExit
+                    $clientVerOut = ([string]$clientVerRes.StdOut + " " + [string]$clientVerRes.StdErr).Trim()
+                    if ($clientVerRes.ExitCode -ne 0 -or ($clientVerOut -notmatch '(?i)MariaDB') -or ($clientVerOut -match '(?i)\bMySQL\b')) {
+                        throw "MARIADB_WRONG_CLIENT_BINARY: Expected MariaDB CLI at '$mdbClientExe', got '$clientVerOut'."
+                    }
 
                     $mdbEnvSnap = Save-SamAttProcessEnvSnapshot -Names @("NODE_ENV", "SAM_ATT_TEST_ISOLATION", "SAM_ATT_ENV_PATH", "SAM_ATT_DB_ENGINE", "SAM_ATT_DATA_MODE", "SAM_ATT_DB_HOST", "SAM_ATT_DB_PORT", "SAM_ATT_DB_NAME", "SAM_ATT_DB_USER", "SAM_ATT_DB_PASSWORD", "SAM_ATT_SQLITE_PATH", "SAM_ATT_ROOT")
                     try {
@@ -435,17 +459,15 @@ try {
                         ) -join "`n"
                         [System.IO.File]::WriteAllText($mdbEnvPath, ($mdbEnvLines + "`n"), $utf8NoBom)
 
-                        if ($null -ne $mdbClient) {
-                            $env:MYSQL_PWD = $mdbPass
-                            try {
-                                & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)
-                                if ($LASTEXITCODE -ne 0) {
-                                    throw "MARIADB_INSTANCE_UNAVAILABLE: Unable to reset isolated database '$mdbDb' on ${mdbHost}:${mdbPort} (exit $LASTEXITCODE)."
-                                }
-                            } finally {
-                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-                            }
+                        $liveVerRes = Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--host=$mdbHost", "--port=$mdbPort", "--user=$mdbUser", "--batch", "--skip-column-names", "-e", "SELECT VERSION();") -WorkingDirectory $mdbTmp -EnvironmentOverrides @{ MYSQL_PWD = $mdbPass } -AllowNonZeroExit
+                        $liveVerOut = ([string]$liveVerRes.StdOut).Trim()
+                        if ($liveVerRes.ExitCode -ne 0) {
+                            throw "MARIADB_INSTANCE_UNAVAILABLE: Unable to query SELECT VERSION() on ${mdbHost}:${mdbPort}: $($liveVerRes.SafeErr)"
                         }
+                        if (($liveVerOut -notmatch '(?i)MariaDB') -or ($liveVerOut -notmatch [regex]::Escape($expectedMdbVer)) -or ($liveVerOut -match '(?i)\bMySQL\b')) {
+                            throw "MARIADB_WRONG_SERVER_VERSION: Expected MariaDB $expectedMdbVer on ${mdbHost}:${mdbPort}, got '$liveVerOut'."
+                        }
+                        [void](Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--host=$mdbHost", "--port=$mdbPort", "--user=$mdbUser", "-e", ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)) -WorkingDirectory $mdbTmp -EnvironmentOverrides @{ MYSQL_PWD = $mdbPass } -FailureCode "MARIADB_INSTANCE_UNAVAILABLE")
 
                         foreach ($mf in @(Get-ChildItem -LiteralPath (Join-Path $resolvedWorkspace "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" -and (-not $_.Name.StartsWith("008_")) } | Sort-Object Name)) {
                             Copy-Item -LiteralPath $mf.FullName -Destination (Join-Path $mdbMig007Dir $mf.Name) -Force
@@ -494,25 +516,35 @@ try {
                         $crudProbePath = Join-Path $mdbTmp "probe_mariadb_crud_and_checksum.ts"
                         $crudProbeCode = @(
                             'import assert from "node:assert/strict";',
-                            'import { reloadEnvConfig } from "./backend/src/config/env.ts";',
-                            'import { dbExecute, dbQuery, inspectMigrationsDetailedReadOnly, closeDatabaseConnections } from "./backend/src/database/adapter.ts";',
+                            ('import { reloadEnvConfig } from "' + $envTsUri + '";'),
+                            ('import { dbExecute, dbQuery, inspectMigrationsDetailedReadOnly, closeDatabaseConnections } from "' + $adapterTsUri + '";'),
                             'reloadEnvConfig({ override: false });',
                             '(async () => {',
                             '  try {',
+                            '    const verRows = await dbQuery<{ ver: string }>("SELECT VERSION() AS ver");',
+                            '    assert.equal(verRows.length, 1);',
+                            ('    assert.ok(/MariaDB/i.test(verRows[0].ver) && verRows[0].ver.includes("' + $expectedMdbVer + '") && !/MySQL/i.test(verRows[0].ver), "Unexpected DB version: " + verRows[0].ver);'),
                             '    await dbExecute("INSERT INTO departments (department_code, department_name, source, is_active) VALUES (''ER'', ''Emergency Room'', ''HOSOFFICE_SYNC'', 1)");',
                             '    const insBatch = await dbExecute("INSERT INTO shift_submission_batches (period_ym, department_code, department_name, revision_no, submitted_by_username, file_name, file_sha256, status, processing_status) VALUES (''2026-12'', ''ER'', ''Emergency Room'', 1, ''ci_mdb'', ''er.xlsx'', ''abc123'', ''DRAFT_PROCESSED'', ''DRAFT_PROCESSED'')");',
                             '    const batchId = Number(insBatch.insertId);',
                             '    await dbExecute("INSERT INTO shift_submission_items (batch_id, `row_number`, person_id, full_name, department_code, work_date, shift_code, valid, status) VALUES (?, 2, ''P002'', ''Second'', ''ER'', ''2026-12-01'', ''M'', 1, ''VALID''), (?, 1, ''P001'', ''First'', ''ER'', ''2026-12-01'', ''M'', 1, ''VALID'')", [batchId, batchId]);',
-                            '    const items = await dbQuery<{ row_number: number; person_id: string }>("SELECT * FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC", [batchId]);',
+                            '    const items = await dbQuery<{ id: number; row_number: number; person_id: string }>("SELECT id, `row_number`, person_id FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC", [batchId]);',
                             '    assert.equal(items.length, 2);',
                             '    assert.equal(Number(items[0].row_number), 1);',
                             '    assert.equal(Number(items[1].row_number), 2);',
+                            '    await dbExecute("UPDATE shift_submission_items SET `row_number` = ? WHERE id = ?", [9, Number(items[0].id)]);',
+                            '    const updatedItems = await dbQuery<{ row_number: number; person_id: string }>("SELECT `row_number`, person_id FROM shift_submission_items WHERE batch_id = ? ORDER BY `row_number` ASC, id ASC", [batchId]);',
+                            '    assert.equal(Number(updatedItems[0].row_number), 2);',
+                            '    assert.equal(Number(updatedItems[1].row_number), 9);',
                             '    await dbExecute("INSERT INTO hr_shift_batch_runs (period_ym, action_type, status, triggered_by) VALUES (''2026-12'', ''PROCESS_ALL'', ''PROCESSED'', ''ci_mdb'')");',
                             '    await dbExecute("UPDATE schema_migrations SET checksum = ''b66ac74ee11d46351cdcc4105092ca55554a25476c9a36cd3251cee6fabdfc5a'' WHERE version = ''008''");',
                             '    const legacyCheck = await inspectMigrationsDetailedReadOnly();',
                             '    assert.equal(legacyCheck.checksumMismatches.length, 0, "Legacy 008 checksum must remain compatible on MariaDB");',
                             '    assert.equal(legacyCheck.pendingFiles.length, 0);',
-                            '    console.log(JSON.stringify({ ok: true, crudRows: items.length }));',
+                            '    await dbExecute("UPDATE schema_migrations SET checksum = ''0000000000000000000000000000000000000000000000000000000000000000'' WHERE version = ''008''");',
+                            '    const badCheck = await inspectMigrationsDetailedReadOnly();',
+                            '    assert.equal(badCheck.checksumMismatches.length, 1, "Unapproved 008 checksum must be rejected on MariaDB");',
+                            '    console.log(JSON.stringify({ ok: true, dbVersion: verRows[0].ver, crudRows: items.length }));',
                             '  } finally { await closeDatabaseConnections(); }',
                             '})();'
                         ) -join "`n"
@@ -521,88 +553,73 @@ try {
                         if ($crudRes.ExitCode -ne 0) { throw "MARIADB_CRUD_CHECKSUM_FAILED: $($crudRes.StdErr) $($crudRes.StdOut)" }
 
                         # 7. Partial Migration 008 Recovery on isolated MariaDB (preserve existing dept & batch rows, create missing tables + record 008)
-                        if ($null -ne $mdbClient) {
-                            $env:MYSQL_PWD = $mdbPass
-                            try {
-                                & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)
-                                if ($LASTEXITCODE -ne 0) { throw "MARIADB_RESET_PARTIAL_FAILED: exit $LASTEXITCODE" }
-                            } finally {
-                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-                            }
-                            $seedPartial007 = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, ("--migrations-dir=" + $mdbMig007Dir), ("--approved-migrations=" + $mig007Names), "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_SEED007_FAILED"
-                            if ($seedPartial007.ExitCode -ne 0) { throw "MARIADB_PARTIAL_SEED007_FAILED: $($seedPartial007.StdErr)" }
+                        [void](Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--host=$mdbHost", "--port=$mdbPort", "--user=$mdbUser", "-e", ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)) -WorkingDirectory $mdbTmp -EnvironmentOverrides @{ MYSQL_PWD = $mdbPass } -FailureCode "MARIADB_RESET_PARTIAL_FAILED")
+                        $seedPartial007 = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, ("--migrations-dir=" + $mdbMig007Dir), ("--approved-migrations=" + $mig007Names), "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_SEED007_FAILED"
+                        if ($seedPartial007.ExitCode -ne 0) { throw "MARIADB_PARTIAL_SEED007_FAILED: $($seedPartial007.StdErr)" }
 
-                            $partialSeedPath = Join-Path $mdbTmp "seed_partial_008.ts"
-                            $partialSeedCode = @(
-                                'import { reloadEnvConfig } from "./backend/src/config/env.ts";',
-                                'import { dbExecute, closeDatabaseConnections } from "./backend/src/database/adapter.ts";',
-                                'reloadEnvConfig({ override: false });',
-                                '(async () => {',
-                                '  try {',
-                                '    await dbExecute("ALTER TABLE users ADD COLUMN can_submit_department_shift TINYINT(1) NOT NULL DEFAULT 0");',
-                                '    await dbExecute("CREATE TABLE IF NOT EXISTS departments (department_code VARCHAR(64) NOT NULL PRIMARY KEY, department_name VARCHAR(150) NOT NULL, source VARCHAR(32) NOT NULL DEFAULT ''HOSOFFICE_SYNC'', is_active TINYINT(1) NOT NULL DEFAULT 1, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, INDEX idx_departments_active_name (is_active, department_name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");',
-                                '    await dbExecute("CREATE TABLE IF NOT EXISTS shift_submission_batches (id INT AUTO_INCREMENT PRIMARY KEY, period_ym VARCHAR(7) NOT NULL, department_code VARCHAR(64) NOT NULL, department_name VARCHAR(150) NOT NULL, revision_no INT NOT NULL DEFAULT 1, active_submission_slot VARCHAR(32) NULL, idempotency_key VARCHAR(128) NULL, submitted_by_user_id INT NULL, submitted_by_person_id VARCHAR(64) NULL, submitted_by_username VARCHAR(64) NOT NULL, file_name VARCHAR(255) NOT NULL, file_sha256 VARCHAR(64) NOT NULL, file_size_bytes INT NOT NULL DEFAULT 0, status VARCHAR(32) NOT NULL, processing_status VARCHAR(32) NOT NULL, conflict_policy VARCHAR(32) NOT NULL DEFAULT ''REPLACE_DATE'', total_rows INT NOT NULL DEFAULT 0, valid_rows INT NOT NULL DEFAULT 0, invalid_rows INT NOT NULL DEFAULT 0, new_shifts_count INT NOT NULL DEFAULT 0, replaced_shifts_count INT NOT NULL DEFAULT 0, unchanged_count INT NOT NULL DEFAULT 0, protected_count INT NOT NULL DEFAULT 0, issue_summary_json TEXT NULL, processed_at DATETIME NULL, submitted_at DATETIME NULL, confirmed_at DATETIME NULL, confirmed_by VARCHAR(64) NULL, hr_batch_run_id INT NULL, superseded_by_id INT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY uq_ssb_dept_rev (period_ym, department_code, revision_no), UNIQUE KEY uq_ssb_active_slot (period_ym, department_code, active_submission_slot), UNIQUE KEY uq_ssb_idempotency (idempotency_key), INDEX idx_ssb_period_status (period_ym, status, processing_status), INDEX idx_ssb_dept_period (department_code, period_ym, created_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");',
-                                '    await dbExecute("INSERT INTO departments (department_code, department_name) VALUES (''IPD1'', ''Keep Existing Dept'')");',
-                                '    await dbExecute("INSERT INTO shift_submission_batches (period_ym, department_code, department_name, revision_no, submitted_by_username, file_name, file_sha256, status, processing_status) VALUES (''2026-12'', ''IPD1'', ''Keep Existing Dept'', 1, ''op1'', ''keep.xlsx'', ''keephash'', ''DRAFT_PROCESSED'', ''DRAFT_PROCESSED'')");',
-                                '  } finally { await closeDatabaseConnections(); }',
-                                '})();'
-                            ) -join "`n"
-                            [System.IO.File]::WriteAllText($partialSeedPath, ($partialSeedCode + "`n"), $utf8NoBom)
-                            $psRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $partialSeedPath) -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_SEED_FAILED"
-                            if ($psRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_SEED_FAILED: $($psRes.StdErr)" }
+                        $partialSeedPath = Join-Path $mdbTmp "seed_partial_008.ts"
+                        $partialSeedCode = @(
+                            ('import { reloadEnvConfig } from "' + $envTsUri + '";'),
+                            ('import { dbExecute, closeDatabaseConnections } from "' + $adapterTsUri + '";'),
+                            'reloadEnvConfig({ override: false });',
+                            '(async () => {',
+                            '  try {',
+                            '    await dbExecute("ALTER TABLE users ADD COLUMN can_submit_department_shift TINYINT(1) NOT NULL DEFAULT 0");',
+                            '    await dbExecute("CREATE TABLE IF NOT EXISTS departments (department_code VARCHAR(64) NOT NULL PRIMARY KEY, department_name VARCHAR(150) NOT NULL, source VARCHAR(32) NOT NULL DEFAULT ''HOSOFFICE_SYNC'', is_active TINYINT(1) NOT NULL DEFAULT 1, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, INDEX idx_departments_active_name (is_active, department_name)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");',
+                            '    await dbExecute("CREATE TABLE IF NOT EXISTS shift_submission_batches (id INT AUTO_INCREMENT PRIMARY KEY, period_ym VARCHAR(7) NOT NULL, department_code VARCHAR(64) NOT NULL, department_name VARCHAR(150) NOT NULL, revision_no INT NOT NULL DEFAULT 1, active_submission_slot VARCHAR(32) NULL, idempotency_key VARCHAR(128) NULL, submitted_by_user_id INT NULL, submitted_by_person_id VARCHAR(64) NULL, submitted_by_username VARCHAR(64) NOT NULL, file_name VARCHAR(255) NOT NULL, file_sha256 VARCHAR(64) NOT NULL, file_size_bytes INT NOT NULL DEFAULT 0, status VARCHAR(32) NOT NULL, processing_status VARCHAR(32) NOT NULL, conflict_policy VARCHAR(32) NOT NULL DEFAULT ''REPLACE_DATE'', total_rows INT NOT NULL DEFAULT 0, valid_rows INT NOT NULL DEFAULT 0, invalid_rows INT NOT NULL DEFAULT 0, new_shifts_count INT NOT NULL DEFAULT 0, replaced_shifts_count INT NOT NULL DEFAULT 0, unchanged_count INT NOT NULL DEFAULT 0, protected_count INT NOT NULL DEFAULT 0, issue_summary_json TEXT NULL, processed_at DATETIME NULL, submitted_at DATETIME NULL, confirmed_at DATETIME NULL, confirmed_by VARCHAR(64) NULL, hr_batch_run_id INT NULL, superseded_by_id INT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY uq_ssb_dept_rev (period_ym, department_code, revision_no), UNIQUE KEY uq_ssb_active_slot (period_ym, department_code, active_submission_slot), UNIQUE KEY uq_ssb_idempotency (idempotency_key), INDEX idx_ssb_period_status (period_ym, status, processing_status), INDEX idx_ssb_dept_period (department_code, period_ym, created_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");',
+                            '    await dbExecute("INSERT INTO departments (department_code, department_name) VALUES (''IPD1'', ''Keep Existing Dept'')");',
+                            '    await dbExecute("INSERT INTO shift_submission_batches (period_ym, department_code, department_name, revision_no, submitted_by_username, file_name, file_sha256, status, processing_status) VALUES (''2026-12'', ''IPD1'', ''Keep Existing Dept'', 1, ''op1'', ''keep.xlsx'', ''keephash'', ''DRAFT_PROCESSED'', ''DRAFT_PROCESSED'')");',
+                            '  } finally { await closeDatabaseConnections(); }',
+                            '})();'
+                        ) -join "`n"
+                        [System.IO.File]::WriteAllText($partialSeedPath, ($partialSeedCode + "`n"), $utf8NoBom)
+                        $psRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $partialSeedPath) -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_SEED_FAILED"
+                        if ($psRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_SEED_FAILED: $($psRes.StdErr)" }
 
-                            $reconcileBlocked = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--reconcile", "--confirm", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_RECONCILE_PROBE" -AllowNonZeroExit
-                            if ($reconcileBlocked.ExitCode -eq 0) { throw "MARIADB_PARTIAL_RECONCILE_MUST_FAIL_CLOSED: Reconcile succeeded on incomplete 008 schema" }
+                        $reconcileBlocked = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--reconcile", "--confirm", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_RECONCILE_PROBE" -AllowNonZeroExit
+                        if ($reconcileBlocked.ExitCode -eq 0) { throw "MARIADB_PARTIAL_RECONCILE_MUST_FAIL_CLOSED: Reconcile succeeded on incomplete 008 schema" }
 
-                            $recRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--approved-migrations=008_department_shift_submissions.sql", "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_RECOVERY_FAILED"
-                            if ($recRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_RECOVERY_FAILED: $($recRes.StdErr)" }
+                        $recRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--approved-migrations=008_department_shift_submissions.sql", "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_RECOVERY_FAILED"
+                        if ($recRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_RECOVERY_FAILED: $($recRes.StdErr)" }
 
-                            $recVerRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_VERIFY_FAILED"
-                            $recVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $recVerRes -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-PartialVerify008" -FailureCode "MARIADB_PARTIAL_VERIFY_JSON"
-                            if (-not ($recVerObj.appliedVersions -contains "008") -or @($recVerObj.pendingFiles).Count -ne 0) {
-                                throw "MARIADB_PARTIAL_VERIFY_FAILED: Version 008 not recorded cleanly after partial recovery"
-                            }
+                        $recVerRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_VERIFY_FAILED"
+                        $recVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $recVerRes -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-PartialVerify008" -FailureCode "MARIADB_PARTIAL_VERIFY_JSON"
+                        if (-not ($recVerObj.appliedVersions -contains "008") -or @($recVerObj.pendingFiles).Count -ne 0) {
+                            throw "MARIADB_PARTIAL_VERIFY_FAILED: Version 008 not recorded cleanly after partial recovery"
+                        }
 
-                            $keepProbePath = Join-Path $mdbTmp "verify_partial_preserved_rows.ts"
-                            $keepProbeCode = @(
-                                'import assert from "node:assert/strict";',
-                                'import { reloadEnvConfig } from "./backend/src/config/env.ts";',
-                                'import { dbQuery, closeDatabaseConnections } from "./backend/src/database/adapter.ts";',
-                                'reloadEnvConfig({ override: false });',
-                                '(async () => {',
-                                '  try {',
-                                '    const depts = await dbQuery<{ department_code: string }>("SELECT department_code FROM departments WHERE department_code = ''IPD1''");',
-                                '    const batches = await dbQuery<{ file_name: string }>("SELECT file_name FROM shift_submission_batches WHERE file_name = ''keep.xlsx''");',
-                                '    assert.equal(depts.length, 1);',
-                                '    assert.equal(batches.length, 1);',
-                                '  } finally { await closeDatabaseConnections(); }',
-                                '})();'
-                            ) -join "`n"
-                            [System.IO.File]::WriteAllText($keepProbePath, ($keepProbeCode + "`n"), $utf8NoBom)
-                            $keepRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $keepProbePath) -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_DATA_LOST"
-                            if ($keepRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_DATA_LOST: $($keepRes.StdErr)" }
+                        $keepProbePath = Join-Path $mdbTmp "verify_partial_preserved_rows.ts"
+                        $keepProbeCode = @(
+                            'import assert from "node:assert/strict";',
+                            ('import { reloadEnvConfig } from "' + $envTsUri + '";'),
+                            ('import { dbQuery, closeDatabaseConnections } from "' + $adapterTsUri + '";'),
+                            'reloadEnvConfig({ override: false });',
+                            '(async () => {',
+                            '  try {',
+                            '    const depts = await dbQuery<{ department_code: string }>("SELECT department_code FROM departments WHERE department_code = ''IPD1''");',
+                            '    const batches = await dbQuery<{ file_name: string }>("SELECT file_name FROM shift_submission_batches WHERE file_name = ''keep.xlsx''");',
+                            '    assert.equal(depts.length, 1);',
+                            '    assert.equal(batches.length, 1);',
+                            '  } finally { await closeDatabaseConnections(); }',
+                            '})();'
+                        ) -join "`n"
+                        [System.IO.File]::WriteAllText($keepProbePath, ($keepProbeCode + "`n"), $utf8NoBom)
+                        $keepRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $keepProbePath) -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_PARTIAL_DATA_LOST"
+                        if ($keepRes.ExitCode -ne 0) { throw "MARIADB_PARTIAL_DATA_LOST: $($keepRes.StdErr)" }
 
-                            # 8. Fresh 001..008 installation on clean empty MariaDB database
-                            $env:MYSQL_PWD = $mdbPass
-                            try {
-                                & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)
-                                if ($LASTEXITCODE -ne 0) { throw "MARIADB_RESET_FRESH_FAILED: exit $LASTEXITCODE" }
-                            } finally {
-                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-                            }
-                            $allMigs = (@(Get-ChildItem -LiteralPath (Join-Path $resolvedWorkspace "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" } | Sort-Object Name | ForEach-Object { $_.Name })) -join ","
-                            $freshRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, ("--approved-migrations=" + $allMigs), "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_FRESH_INSTALL_FAILED"
-                            if ($freshRes.ExitCode -ne 0) { throw "MARIADB_FRESH_INSTALL_FAILED: $($freshRes.StdErr)" }
-                            $freshVer = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_FRESH_VERIFY_FAILED"
-                            $freshVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $freshVer -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-FreshVerify" -FailureCode "MARIADB_FRESH_VERIFY_JSON"
-                            if (-not ($freshVerObj.appliedVersions -contains "008") -or @($freshVerObj.pendingFiles).Count -ne 0) {
-                                throw "MARIADB_FRESH_VERIFY_FAILED: Fresh 001..008 MariaDB verification failed"
-                            }
+                        # 8. Fresh 001..008 installation on clean empty MariaDB database
+                        [void](Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--host=$mdbHost", "--port=$mdbPort", "--user=$mdbUser", "-e", ("DROP DATABASE IF EXISTS ``{0}``; CREATE DATABASE ``{0}`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" -f $mdbDb)) -WorkingDirectory $mdbTmp -EnvironmentOverrides @{ MYSQL_PWD = $mdbPass } -FailureCode "MARIADB_RESET_FRESH_FAILED")
+                        $allMigs = (@(Get-ChildItem -LiteralPath (Join-Path $resolvedWorkspace "database\migrations") -File | Where-Object { $_.Extension -ieq ".sql" } | Sort-Object Name | ForEach-Object { $_.Name })) -join ","
+                        $freshRes = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, ("--approved-migrations=" + $allMigs), "--no-seed", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_FRESH_INSTALL_FAILED"
+                        if ($freshRes.ExitCode -ne 0) { throw "MARIADB_FRESH_INSTALL_FAILED: $($freshRes.StdErr)" }
+                        $freshVer = Invoke-SamAttNativeCommand -Executable $nodeExe -Arguments @("--import", $tsxUri, $cliMigrate, "--verify-schema", "--json") -WorkingDirectory $resolvedWorkspace -FailureCode "MARIADB_FRESH_VERIFY_FAILED"
+                        $freshVerObj = ConvertFrom-SamAttStrictJsonOutput -ProcessResult $freshVer -RequireObject -ThrowOnNonZeroExit -Context "MariaDB-FreshVerify" -FailureCode "MARIADB_FRESH_VERIFY_JSON"
+                        if (-not ($freshVerObj.appliedVersions -contains "008") -or @($freshVerObj.pendingFiles).Count -ne 0) {
+                            throw "MARIADB_FRESH_VERIFY_FAILED: Fresh 001..008 MariaDB verification failed"
                         }
                     } finally {
-                        if ($null -ne $mdbClient) {
-                            $env:MYSQL_PWD = $mdbPass
-                            try { & $mdbClient.Source --host=$mdbHost --port=$mdbPort --user=$mdbUser -e ("DROP DATABASE IF EXISTS ``{0}``;" -f $mdbDb) 2>$null | Out-Null } catch {} finally { Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue }
+                        if (-not [string]::IsNullOrWhiteSpace($mdbClientExe) -and (Test-Path -LiteralPath $mdbClientExe -PathType Leaf)) {
+                            try { [void](Invoke-SamAttNativeCommand -Executable $mdbClientExe -Arguments @("--host=$mdbHost", "--port=$mdbPort", "--user=$mdbUser", "-e", ("DROP DATABASE IF EXISTS ``{0}``;" -f $mdbDb)) -WorkingDirectory $mdbTmp -EnvironmentOverrides @{ MYSQL_PWD = $mdbPass } -AllowNonZeroExit) } catch {}
                         }
                         Restore-SamAttProcessEnvSnapshot -Snapshot $mdbEnvSnap
                         if (Test-Path -LiteralPath $mdbTmp) { Remove-Item -LiteralPath $mdbTmp -Recurse -Force -ErrorAction SilentlyContinue }

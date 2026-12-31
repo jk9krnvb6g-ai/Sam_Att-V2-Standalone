@@ -5447,4 +5447,53 @@ jobs:
       'Test_Live_Lifecycle_CI.ps1 must import generated CI test Root CA certs during test execution and remove them in finally'
     );
   });
+
+  await t.test('47. CI176 MARIADB ACCEPTANCE RUNNER HOTFIX: Pinned Isolated MariaDB 10.11.10 Binary Provisioning (No MySQL Fallback) & Absolute File-URI Runner Temp Probes', () => {
+    const dbWfPath = path.resolve(repoRoot, '.github', 'workflows', 'database-acceptance.yml');
+    const parallelPsPath = path.resolve(repoRoot, 'scripts', 'Test_Parallel_CollectAll_CI.ps1');
+
+    const dbWfSrc = fs.readFileSync(dbWfPath, 'utf8');
+    const parallelPsSrc = fs.readFileSync(parallelPsPath, 'utf8');
+
+    // 1. database-acceptance.yml must pin MariaDB 10.11.10 from archive.mariadb.org with sha256sums.txt verification and cache
+    assert.ok(
+      dbWfSrc.includes('mariadb-10.11.10-winx64.zip') &&
+        dbWfSrc.includes('https://archive.mariadb.org/mariadb-10.11.10/winx64-packages/sha256sums.txt') &&
+        dbWfSrc.includes('MARIADB_ARCHIVE_SHA256_MISMATCH') &&
+        dbWfSrc.includes('actions/cache@v4') &&
+        dbWfSrc.includes('--basedir='),
+      'database-acceptance.yml must provision pinned MariaDB 10.11.10 winx64 with SHA-256 verification, cache, and --basedir'
+    );
+
+    // 2. database-acceptance.yml must verify all MariaDB executables & live SELECT VERSION(), never fall back to mysqld.exe/mysql.exe/choco
+    for (const reqExe of ['mariadbd.exe', 'mariadb.exe', 'mariadb-install-db.exe', 'mariadb-admin.exe']) {
+      assert.ok(dbWfSrc.includes(reqExe), `database-acceptance.yml must require ${reqExe}`);
+    }
+    assert.ok(
+      dbWfSrc.includes('SELECT VERSION();') && dbWfSrc.includes('MARIADB_WRONG_SERVER_VERSION'),
+      'database-acceptance.yml must verify connected SELECT VERSION() is MariaDB 10.11.10'
+    );
+    for (const forbidden of ['mysqld.exe', 'mysql.exe', 'mysql_install_db.exe', 'choco install mariadb']) {
+      assert.equal(dbWfSrc.includes(forbidden), false, `database-acceptance.yml must NEVER use or fall back to ${forbidden}`);
+    }
+
+    // 3. Test_Parallel_CollectAll_CI.ps1 MDB-01 must forbid mysql CLI fallback, verify MariaDB 10.11.10 SELECT VERSION(), and resolve TS probes via file:/// URIs
+    const mdbBlockStart = parallelPsSrc.indexOf('"mariadb-migrations" {');
+    const mdbBlockEnd = parallelPsSrc.indexOf('"backup-restore", "rollback-recovery"', mdbBlockStart);
+    assert.ok(mdbBlockStart > 0 && mdbBlockEnd > mdbBlockStart, 'Could not locate mariadb-migrations switch block in Test_Parallel_CollectAll_CI.ps1');
+    const mdbBlock = parallelPsSrc.slice(mdbBlockStart, mdbBlockEnd);
+
+    assert.equal(mdbBlock.includes('Get-Command mysql'), false, 'MDB-01 must NEVER fall back to Get-Command mysql');
+    assert.equal(mdbBlock.includes('./backend/src/'), false, 'Runner Temp TypeScript probes in MDB-01 must NEVER use relative ./backend/src/ imports');
+    assert.equal(mdbBlock.includes('if ($null -ne $mdbClient)'), false, 'MDB-01 steps 7 & 8 must execute unconditionally without nullable client skip');
+    assert.ok(
+      mdbBlock.includes('ConvertTo-SamAttNodeFileUri') &&
+        mdbBlock.includes('$envTsUri') &&
+        mdbBlock.includes('$adapterTsUri') &&
+        mdbBlock.includes('SELECT VERSION();') &&
+        mdbBlock.includes('MARIADB_WRONG_SERVER_VERSION') &&
+        mdbBlock.includes('UPDATE shift_submission_items SET `row_number` = ?'),
+      'MDB-01 must resolve env.ts/adapter.ts via ConvertTo-SamAttNodeFileUri, verify SELECT VERSION(), and exercise INSERT/SELECT/UPDATE row_number CRUD'
+    );
+  });
 });
