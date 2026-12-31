@@ -569,10 +569,13 @@ test('Phase 02B + CI V2.0 Fast-Feedback Suite (Scanner Parity, 7 Ancestry Scenar
         '-CiScope "database"',
         'Stop & Clean Isolated Ephemeral MariaDB Server',
         'MDB-01',
+        'Resolve_MariaDb_Sha256_CI.ps1 -RunSelfTests',
+        'Resolve_MariaDb_Sha256_CI.ps1 -ManifestPath $sumsPath -TargetFileName $mdbZipName -Json',
       ]) {
         assert.ok(dbAcceptanceYaml.includes(dbMarker), `database-acceptance.yml missing marker: ${dbMarker}`);
       }
       assert.equal(dbAcceptanceYaml.includes('10.1.0.201'), false, 'database-acceptance.yml must NEVER reference production DB server 10.1.0.201');
+      assert.equal(fs.existsSync(path.join(REPO_ROOT, 'scripts', 'Resolve_MariaDb_Sha256_CI.ps1')), true, 'Missing scripts/Resolve_MariaDb_Sha256_CI.ps1');
 
       // Verify Test_Workflow_PowerShell_Ast.ps1 uses context-aware expression detection (no naive raw-text Contains) and validates itself
       const astGateSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'Test_Workflow_PowerShell_Ast.ps1'), 'utf8');

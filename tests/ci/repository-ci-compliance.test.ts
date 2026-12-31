@@ -5496,4 +5496,125 @@ jobs:
       'MDB-01 must resolve env.ts/adapter.ts via ConvertTo-SamAttNodeFileUri, verify SELECT VERSION(), and exercise INSERT/SELECT/UPDATE row_number CRUD'
     );
   });
+
+  await t.test('48. CI177 MARIADB SHA256 PROVISIONING HOTFIX: Strict Official sha256sums.txt Parser (Relative ./ Paths & Fail-Closed Conflict/Missing Guards)', () => {
+    const resolverPsPath = path.resolve(repoRoot, 'scripts', 'Resolve_MariaDb_Sha256_CI.ps1');
+    const dbWfPath = path.resolve(repoRoot, '.github', 'workflows', 'database-acceptance.yml');
+
+    assert.equal(fs.existsSync(resolverPsPath), true, 'Missing scripts/Resolve_MariaDb_Sha256_CI.ps1');
+    const psBuf = fs.readFileSync(resolverPsPath);
+    const psSrc = psBuf.toString('utf8');
+    const dbWfSrc = fs.readFileSync(dbWfPath, 'utf8');
+
+    // 1. PowerShell 5.1 script safety invariants
+    assert.equal(psBuf[0] === 0xef && psBuf[1] === 0xbb && psBuf[2] === 0xbf, false, 'Resolve_MariaDb_Sha256_CI.ps1 must have no UTF-8 BOM');
+    assert.equal(/[^\x00-\x7F]/.test(psSrc), false, 'Resolve_MariaDb_Sha256_CI.ps1 must be strictly 7-bit ASCII');
+    assert.equal(psSrc.includes('::new('), false, 'Resolve_MariaDb_Sha256_CI.ps1 must use New-Object instead of ::new(');
+    assert.ok(
+      psSrc.includes('function Resolve-SamAttMariaDbSha256Manifest') &&
+        psSrc.includes('function Invoke-SamAttMariaDbSha256SelfTests') &&
+        psSrc.includes('MARIADB_CHECKSUM_ENTRY_NOT_FOUND') &&
+        psSrc.includes('MARIADB_CHECKSUM_MANIFEST_CONFLICT') &&
+        psSrc.includes('MARIADB_CHECKSUM_MANIFEST_DUPLICATE') &&
+        psSrc.includes('MARIADB_CHECKSUM_MANIFEST_MALFORMED') &&
+        psSrc.includes('MARIADB_CHECKSUM_MANIFEST_EMPTY'),
+      'Resolve_MariaDb_Sha256_CI.ps1 must implement strict relative-path manifest resolution and fail-closed guards'
+    );
+
+    // 2. database-acceptance.yml wiring, self-test gate, and path triggers
+    assert.ok(
+      dbWfSrc.includes('scripts/Resolve_MariaDb_Sha256_CI.ps1') &&
+        dbWfSrc.includes('.\\scripts\\Resolve_MariaDb_Sha256_CI.ps1 -RunSelfTests') &&
+        dbWfSrc.includes('.\\scripts\\Resolve_MariaDb_Sha256_CI.ps1 -ManifestPath $sumsPath -TargetFileName $mdbZipName -Json') &&
+        dbWfSrc.includes('MARIADB_ARCHIVE_SHA256_MISMATCH'),
+      'database-acceptance.yml must run Resolve_MariaDb_Sha256_CI.ps1 self-tests and verify SHA-256 via parsed manifest'
+    );
+
+    // 3. Exact parser specification regression matrix against real MariaDB 10.11.10 official manifest format
+    const resolveManifestTs = (manifestContent: string, targetFileName: string) => {
+      if (!targetFileName || /[\\/*?\s]/.test(targetFileName.trim()) || targetFileName.includes('..')) {
+        throw new Error('MARIADB_CHECKSUM_INVALID_TARGET');
+      }
+      const cleanTarget = targetFileName.trim();
+      const text = manifestContent.replace(/^\uFEFF/, '');
+      if (!text.trim()) {
+        throw new Error('MARIADB_CHECKSUM_MANIFEST_EMPTY');
+      }
+      const matches: Array<{ rawPath: string; sha256: string }> = [];
+      const distinct = new Set<string>();
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (line.startsWith('<')) throw new Error('MARIADB_CHECKSUM_MANIFEST_MALFORMED');
+        let hex = '';
+        let rawPath = '';
+        const gnu = /^([a-fA-F0-9]{64})[ \t]+(\*?)(.+?)$/.exec(line);
+        const bsd = /^SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})$/.exec(line);
+        if (gnu) {
+          hex = gnu[1].toLowerCase();
+          rawPath = gnu[3].trim();
+        } else if (bsd) {
+          rawPath = bsd[1].trim();
+          hex = bsd[2].toLowerCase();
+        } else {
+          throw new Error('MARIADB_CHECKSUM_MANIFEST_MALFORMED');
+        }
+        const normPath = rawPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+        if (normPath === cleanTarget) {
+          distinct.add(hex);
+          matches.push({ rawPath, sha256: hex });
+        }
+      }
+      if (matches.length === 0) throw new Error('MARIADB_CHECKSUM_ENTRY_NOT_FOUND');
+      if (distinct.size > 1) throw new Error('MARIADB_CHECKSUM_MANIFEST_CONFLICT');
+      if (matches.length > 1) throw new Error('MARIADB_CHECKSUM_MANIFEST_DUPLICATE');
+      return matches[0];
+    };
+
+    const officialOfficial101110 = [
+      '1e41546768453a3602ccadbc6ea9cfcd82e22030cb2a6653de267f270233f9b5  ./mariadb-10.11.10-winx64-debugsymbols.zip',
+      '45077ffe04e30a5e43cca6e2206207f6ac8f241afc7232260de9c7f139f04898  ./mariadb-10.11.10-winx64.msi',
+      '5626478891370011b568e3776ba76d840846c2a08261b14b82de97f0608311cf  ./mariadb-10.11.10-winx64.zip',
+    ].join('\n');
+
+    const resolvedZip = resolveManifestTs(officialOfficial101110, 'mariadb-10.11.10-winx64.zip');
+    assert.equal(resolvedZip.sha256, '5626478891370011b568e3776ba76d840846c2a08261b14b82de97f0608311cf');
+    assert.equal(resolvedZip.rawPath, './mariadb-10.11.10-winx64.zip');
+
+    assert.equal(
+      resolveManifestTs('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *./mariadb-10.11.10-winx64.zip', 'mariadb-10.11.10-winx64.zip').sha256,
+      'a'.repeat(64)
+    );
+    assert.equal(
+      resolveManifestTs('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  .\\mariadb-10.11.10-winx64.zip', 'mariadb-10.11.10-winx64.zip').sha256,
+      'b'.repeat(64)
+    );
+    assert.equal(
+      resolveManifestTs('cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  mariadb-10.11.10-winx64.zip', 'mariadb-10.11.10-winx64.zip').sha256,
+      'c'.repeat(64)
+    );
+    assert.equal(
+      resolveManifestTs('SHA256 (./mariadb-10.11.10-winx64.zip) = dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 'mariadb-10.11.10-winx64.zip').sha256,
+      'd'.repeat(64)
+    );
+
+    assert.throws(
+      () => resolveManifestTs('1e41546768453a3602ccadbc6ea9cfcd82e22030cb2a6653de267f270233f9b5  ./mariadb-10.11.10-winx64-debugsymbols.zip\n45077ffe04e30a5e43cca6e2206207f6ac8f241afc7232260de9c7f139f04898  ./mariadb-10.11.10-winx64.zip.asc', 'mariadb-10.11.10-winx64.zip'),
+      /MARIADB_CHECKSUM_ENTRY_NOT_FOUND/
+    );
+    assert.throws(
+      () => resolveManifestTs('5626478891370011b568e3776ba76d840846c2a08261b14b82de97f0608311cf  ./nested/mariadb-10.11.10-winx64.zip', 'mariadb-10.11.10-winx64.zip'),
+      /MARIADB_CHECKSUM_ENTRY_NOT_FOUND/
+    );
+    assert.throws(
+      () => resolveManifestTs(`1111${'1'.repeat(60)}  ./mariadb-10.11.10-winx64.zip\n2222${'2'.repeat(60)}  mariadb-10.11.10-winx64.zip`, 'mariadb-10.11.10-winx64.zip'),
+      /MARIADB_CHECKSUM_MANIFEST_CONFLICT/
+    );
+    assert.throws(
+      () => resolveManifestTs(`5626478891370011b568e3776ba76d840846c2a08261b14b82de97f0608311cf  ./mariadb-10.11.10-winx64.zip\n5626478891370011b568e3776ba76d840846c2a08261b14b82de97f0608311cf  mariadb-10.11.10-winx64.zip`, 'mariadb-10.11.10-winx64.zip'),
+      /MARIADB_CHECKSUM_MANIFEST_DUPLICATE/
+    );
+    assert.throws(() => resolveManifestTs('<html>404</html>', 'mariadb-10.11.10-winx64.zip'), /MARIADB_CHECKSUM_MANIFEST_MALFORMED/);
+    assert.throws(() => resolveManifestTs('   ', 'mariadb-10.11.10-winx64.zip'), /MARIADB_CHECKSUM_MANIFEST_EMPTY/);
+  });
 });

@@ -12,6 +12,7 @@ on:
       - 'backend/src/database/**'
       - 'backend/src/modules/shifts/submissions.ts'
       - 'scripts/Migrate.ps1'
+      - 'scripts/Resolve_MariaDb_Sha256_CI.ps1'
       - 'scripts/Test_Parallel_CollectAll_CI.ps1'
       - '.github/workflows/database-acceptance.yml'
   push:
@@ -24,6 +25,7 @@ on:
       - 'backend/src/database/**'
       - 'backend/src/modules/shifts/submissions.ts'
       - 'scripts/Migrate.ps1'
+      - 'scripts/Resolve_MariaDb_Sha256_CI.ps1'
       - 'scripts/Test_Parallel_CollectAll_CI.ps1'
       - '.github/workflows/database-acceptance.yml'
 
@@ -118,6 +120,12 @@ jobs:
             return [PSCustomObject]@{ BinDir = $binDir; BaseDir = $baseDir; VersionOut = $verText }
           }
 
+          $global:LASTEXITCODE = 0
+          & .\scripts\Resolve_MariaDb_Sha256_CI.ps1 -RunSelfTests
+          if ($LASTEXITCODE -ne 0) {
+            throw "MARIADB_CHECKSUM_PARSER_SELFTEST_FAILED: Resolve_MariaDb_Sha256_CI.ps1 -RunSelfTests exited with $LASTEXITCODE"
+          }
+
           $layout = Find-SamAttPinnedMariaDbLayout -RootDir $mdbDistRoot -ExpectedVer $expectedMdbVersion
           if ($null -eq $layout) {
             if (Test-Path -LiteralPath $mdbDistRoot) { Remove-Item -LiteralPath $mdbDistRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -146,19 +154,17 @@ jobs:
                 throw "MARIADB_PROVISIONING_FAILED: Failed downloading official MariaDB $expectedMdbVersion archive from '$mdbZipUrl': $lastDlErr"
               }
 
-              $sumsText = [System.IO.File]::ReadAllText($sumsPath, [System.Text.Encoding]::UTF8)
-              $expectedSha = $null
-              foreach ($sLine in ($sumsText -split "`r?`n")) {
-                if ($sLine -match '^\s*([a-fA-F0-9]{64})\s+\*?(\S+)\s*$') {
-                  if ($Matches[2] -eq $mdbZipName) {
-                    $expectedSha = $Matches[1].ToLowerInvariant()
-                    break
-                  }
-                }
+              $global:LASTEXITCODE = 0
+              $manifestJson = & .\scripts\Resolve_MariaDb_Sha256_CI.ps1 -ManifestPath $sumsPath -TargetFileName $mdbZipName -Json
+              if ($LASTEXITCODE -ne 0) {
+                throw "MARIADB_PROVISIONING_FAILED: Failed parsing sha256sums.txt for '$mdbZipName' (exit $LASTEXITCODE)."
               }
-              if ([string]::IsNullOrWhiteSpace($expectedSha)) {
-                throw "MARIADB_PROVISIONING_FAILED: Could not locate SHA-256 entry for '$mdbZipName' in sha256sums.txt."
+              $manifestObj = ($manifestJson | Out-String) | ConvertFrom-Json
+              $expectedSha = ([string]$manifestObj.Sha256).Trim().ToLowerInvariant()
+              if ($expectedSha -notmatch '^[a-f0-9]{64}$') {
+                throw "MARIADB_PROVISIONING_FAILED: Resolved invalid SHA-256 '$expectedSha' for '$mdbZipName'."
               }
+              Write-Host ("Resolved Official MariaDB SHA-256 ({0}): {1}" -f $manifestObj.MatchedRawPath, $expectedSha)
               $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($actualSha -ne $expectedSha) {
                 throw "MARIADB_ARCHIVE_SHA256_MISMATCH: Expected '$expectedSha' for '$mdbZipName', got '$actualSha'."
